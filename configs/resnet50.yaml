@@ -1,0 +1,52 @@
+# Configuration for the ResNet-50 multi-label intracranial hemorrhage classifier.
+# Any value can be overridden on the command line with: --set key.subkey=value
+
+seed: 42
+
+data:
+  # Root folder with the training DICOMs (flat or nested). Used when --image-root is not given.
+  image_root: data/stage_2_train_images
+  # DICOM slices are 512x512. 256 trains faster; 512 gives the best accuracy if memory allows.
+  image_size: 256
+  # One (center HU, width HU) pair per input channel: brain, subdural, bone.
+  windows:
+    - [40.0, 80.0]      # brain window
+    - [80.0, 200.0]     # subdural window
+    - [600.0, 2800.0]   # bone window
+  # Normalize with ImageNet mean/std (matches the pretrained ResNet-50 statistics).
+  imagenet_norm: true
+  # Augmentation (training only). Horizontal flip and small random affine transforms.
+  hflip: true
+  affine_degrees: 10.0
+  affine_translate: 0.05
+  noise_std: 0.0
+  num_workers: 8
+
+model:
+  arch: resnet50
+  pretrained: true          # ImageNet-1K V2 weights from torchvision
+  dropout: 0.0
+
+train:
+  epochs: 12
+  batch_size: 64
+  lr: 0.0003
+  weight_decay: 0.0001
+  warmup_epochs: 1.0
+  grad_clip: 1.0
+  amp: true                 # mixed precision (CUDA only)
+  # Optional positive-class weights (any, epidural, intraparenchymal,
+  # intraventricular, subarachnoid, subdural) for the BCE loss. null = no weighting.
+  pos_weight: null
+  # Metric used to pick the best checkpoint. Lower is better for log losses.
+  monitor: log_loss_weighted
+  patience: 4               # early stopping patience in epochs (0 disables it)
+  max_steps: 0              # limit optimizer steps per epoch (0 = full epoch)
+  eval_batch_size: 128
+  log_every: 50             # print a training line every N steps (0 = silent)
+
+eval:
+  batch_size: 128
+  bootstrap_reps: 200       # patient-level bootstrap resamples (0 disables confidence intervals)
+  tta: false                # average predictions of the image and its horizontal flip
+  any_weight: 2.0           # weight of "any" in the weighted log loss (subtypes have weight 1)
