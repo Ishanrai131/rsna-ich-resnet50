@@ -250,6 +250,25 @@ def format_report_markdown(
     return "\n".join(lines)
 
 
+SUBTYPE_SHORT_NAMES = {
+    "epidural": "EDH",
+    "intraparenchymal": "IPH",
+    "intraventricular": "IVH",
+    "subarachnoid": "SAH",
+    "subdural": "SDH",
+}
+
+
+def enforce_any_consistency(y_prob: np.ndarray) -> np.ndarray:
+    """Return a copy of ``y_prob`` with ``prob_any >= max(prob_subtypes)``."""
+    probs = np.asarray(y_prob).copy()
+    if probs.ndim != 2 or probs.shape[1] != NUM_LABELS:
+        raise ValueError(f"expected y_prob with shape [N, {NUM_LABELS}], got {probs.shape}")
+    if probs.shape[0] > 0:
+        probs[:, 0] = np.maximum(probs[:, 0], probs[:, 1:].max(axis=1))
+    return probs
+
+
 def format_metrics_line(metrics: Mapping[str, Any]) -> str:
     """One-line summary used while training."""
     parts = [
@@ -258,7 +277,10 @@ def format_metrics_line(metrics: Mapping[str, Any]) -> str:
         f"AUC any {_fmt(metrics['auc_any'])}",
         f"AUC macro {_fmt(metrics['auc_macro_subtypes'])}",
         "AUC subtype "
-        + "/".join(f"{label[:4]} {_fmt(metrics['roc_auc'][label], 3)}" for label in SUBTYPES),
+        + "/".join(
+            f"{SUBTYPE_SHORT_NAMES.get(label, label[:4])} {_fmt(metrics['roc_auc'][label], 3)}"
+            for label in SUBTYPES
+        ),
     ]
     return " | ".join(parts)
 

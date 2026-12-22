@@ -63,6 +63,20 @@ def apply_window(hu: np.ndarray, center: float, width: float) -> np.ndarray:
     return np.clip((hu - lower) / float(width), 0.0, 1.0)
 
 
+def _first_float(value, default: float) -> float:
+    """Extract a float from a scalar or pydicom MultiValue tag."""
+    if value is None or value == "":
+        return float(default)
+    if isinstance(value, (list, tuple)) or (hasattr(value, "__getitem__") and not isinstance(value, (str, bytes))):
+        if len(value) == 0:
+            return float(default)
+        value = value[0]
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return float(default)
+
+
 def read_windowed_image(
     path: Path,
     windows: Sequence[Window] = DEFAULT_WINDOWS,
@@ -77,14 +91,23 @@ def read_windowed_image(
         One ``(center, width)`` pair per output channel.
     """
     ds = pydicom.dcmread(str(path))
-    pixels = ds.pixel_array
+    try:
+        pixels = ds.pixel_array
+    except RuntimeError as exc:
+        raise RuntimeError(
+            f"{path}: failed to decode pixel data ({exc}). "
+            "If the DICOM is compressed (e.g. JPEG Lossless), install optional decoders: "
+            "pip install 'rsna-ich-resnet50[dicom]'"
+        ) from exc
     if pixels.ndim == 3:  # multi-frame file: use the first frame
         pixels = pixels[0]
     if pixels.ndim != 2:
         raise ValueError(f"{path}: expected a 2D single-frame slice, got shape {pixels.shape}")
 
-    slope = float(getattr(ds, "RescaleSlope", 1.0) or 1.0)
-    intercept = float(getattr(ds, "RescaleIntercept", 0.0) or 0.0)
+    slope = _first_float(getattr(ds, "RescaleSlope", None), 1.0)
+    if slope == 0.0:
+        slope = 1.0
+    intercept = _first_float(getattr(ds, "RescaleIntercept", None), 0.0)
     hu = pixels.astype(np.float32) * slope + intercept
 
     inverted = str(getattr(ds, "PhotometricInterpretation", "MONOCHROME2")).strip().upper() == "MONOCHROME1"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
@@ -20,6 +21,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "hflip": True,
         "affine_degrees": 10.0,
         "affine_translate": 0.05,
+        "affine_scale": 0.1,
         "noise_std": 0.0,
         "num_workers": 8,
     },
@@ -32,6 +34,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "warmup_epochs": 1.0,
         "grad_clip": 1.0,
         "amp": True,
+        "amp_dtype": "float16",
+        "cudnn_benchmark": False,
         "pos_weight": None,
         "monitor": "log_loss_weighted",
         "patience": 4,
@@ -43,9 +47,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "batch_size": 128,
         "bootstrap_reps": 200,
         "tta": False,
+        "enforce_any": False,
         "any_weight": 2.0,
     },
 }
+
+AMP_DTYPES = ("float16", "bfloat16")
 
 MONITOR_METRICS = (
     "log_loss_weighted",
@@ -76,6 +83,15 @@ def validate_config(cfg: Dict[str, Any]) -> None:
             raise ValueError(f"invalid window {window!r}: expected (center, width) with width > 0")
     if int(cfg["data"]["image_size"]) < 32:
         raise ValueError("data.image_size must be at least 32")
+    if float(cfg["data"].get("affine_degrees", 0.0)) < 0:
+        raise ValueError("data.affine_degrees must be >= 0")
+    if float(cfg["data"].get("affine_translate", 0.0)) < 0:
+        raise ValueError("data.affine_translate must be >= 0")
+    affine_scale = float(cfg["data"].get("affine_scale", 0.0))
+    if not 0.0 <= affine_scale < 1.0:
+        raise ValueError("data.affine_scale must be in [0, 1)")
+    if float(cfg["data"].get("noise_std", 0.0)) < 0:
+        raise ValueError("data.noise_std must be >= 0")
     if cfg["model"]["arch"] != "resnet50":
         raise ValueError(f"unsupported model.arch {cfg['model']['arch']!r}; only 'resnet50' is implemented")
     if cfg["train"]["monitor"] not in MONITOR_METRICS:
@@ -84,9 +100,16 @@ def validate_config(cfg: Dict[str, Any]) -> None:
         raise ValueError("train.epochs must be >= 1")
     if float(cfg["train"]["lr"]) <= 0:
         raise ValueError("train.lr must be > 0")
+    amp_dtype = str(cfg["train"].get("amp_dtype", "float16"))
+    if amp_dtype not in AMP_DTYPES:
+        raise ValueError(f"train.amp_dtype must be one of {AMP_DTYPES}, got {amp_dtype!r}")
     pos_weight = cfg["train"].get("pos_weight")
-    if pos_weight is not None and (not isinstance(pos_weight, (list, tuple)) or len(pos_weight) != 6):
-        raise ValueError("train.pos_weight must be null or a list of 6 numbers")
+    if pos_weight is not None:
+        if not isinstance(pos_weight, (list, tuple)) or len(pos_weight) != 6:
+            raise ValueError("train.pos_weight must be null or a list of 6 positive numbers")
+        for value in pos_weight:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)) or float(value) <= 0:
+                raise ValueError(f"train.pos_weight entries must be finite positive numbers, got {value!r}")
     if int(cfg["eval"]["bootstrap_reps"]) < 0:
         raise ValueError("eval.bootstrap_reps must be >= 0")
 

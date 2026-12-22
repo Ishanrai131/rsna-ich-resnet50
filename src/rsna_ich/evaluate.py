@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 from typing import Any, Dict
 
@@ -11,7 +12,7 @@ import pandas as pd
 from .dataset import make_dataloader
 from .engine import predict_loader
 from .labels import LABELS, NUM_LABELS
-from .metrics import bootstrap_ci, compute_metrics, format_report_markdown
+from .metrics import bootstrap_ci, compute_metrics, enforce_any_consistency, format_report_markdown
 from .model import build_model
 from .utils import load_checkpoint, resolve_device, save_json
 
@@ -27,7 +28,18 @@ def add_args(parser) -> None:
     parser.add_argument("--workers", type=int, default=None)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--bootstrap", type=int, default=None, help="Bootstrap resamples (default: eval.bootstrap_reps; 0 disables)")
-    parser.add_argument("--tta", action="store_true", help="Average predictions with the horizontally flipped image")
+    parser.add_argument(
+        "--tta",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Average predictions with the horizontally flipped image (use --no-tta to override checkpoint config)",
+    )
+    parser.add_argument(
+        "--enforce-any",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enforce prob_any >= max(prob_subtypes) (use --no-enforce-any to override checkpoint config)",
+    )
     parser.add_argument("--max-samples", type=int, default=0, help="Evaluate only the first N rows (debugging)")
     parser.add_argument("--no-save-predictions", action="store_true", help="Do not write predictions.csv")
 
@@ -42,6 +54,7 @@ def evaluate_checkpoint(
     device_name="auto",
     bootstrap_reps=None,
     tta=None,
+    enforce_any=None,
     max_samples=0,
     save_predictions=True,
     verbose=True,
@@ -76,17 +89,22 @@ def evaluate_checkpoint(
         pin_memory=device.type == "cuda",
     )
 
+    model_dropout = float(cfg.get("model", {}).get("dropout", 0.0))
     model = build_model(
         arch=ckpt.get("arch", "resnet50"),
         num_classes=NUM_LABELS,
         pretrained=False,
-        dropout=0.0,
+        dropout=model_dropout,
     ).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
 
+    amp_dtype = str(cfg["train"].get("amp_dtype", "float16"))
     use_amp = bool(cfg["train"].get("amp", True)) and device.type == "cuda"
     use_tta = bool(eval_cfg.get("tta", False)) if tta is None else bool(tta)
-    y_true, y_prob = predict_loader(model, loader, device, use_amp=use_amp, tta=use_tta)
+    use_enforce_any = bool(eval_cfg.get("enforce_any", False)) if enforce_any is None else bool(enforce_any)
+    y_true, y_prob = predict_loader(model, loader, device, use_amp=use_amp, amp_dtype=amp_dtype, tta=use_tta)
+    if use_enforce_any:
+        y_prob = enforce_any_consistency(y_prob)
 
     any_weight = float(eval_cfg.get("any_weight", 2.0))
     metrics = compute_metrics(y_true, y_prob, any_weight=any_weight)
@@ -126,6 +144,7 @@ def evaluate_checkpoint(
             "bootstrap_reps": reps if ci else 0,
             "bootstrap_group": group_col,
             "tta": use_tta,
+            "enforce_any": use_enforce_any,
             "metrics": metrics,
             "bootstrap_ci": ci,
         },
@@ -171,7 +190,8 @@ def run(args) -> None:
         workers=args.workers,
         device_name=args.device,
         bootstrap_reps=args.bootstrap,
-        tta=True if args.tta else None,
+        tta=args.tta,
+        enforce_any=args.enforce_any,
         max_samples=args.max_samples,
         save_predictions=not args.no_save_predictions,
     )

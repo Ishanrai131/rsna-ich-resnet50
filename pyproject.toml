@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Multi-label ResNet-50 classifier for intracranial hemorrhage detection on the RSNA ICH dataset"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = "MIT"
 dependencies = [
     "torch>=2.0",
     "torchvision>=0.15",
@@ -22,6 +22,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
+dicom = ["pylibjpeg>=2.0", "pylibjpeg-libjpeg>=2.0"]
+
+[project.scripts]
+rsna-ich = "rsna_ich.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
