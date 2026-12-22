@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.venv/
+venv/
+
+# Data and model artifacts (never commit the RSNA dataset or checkpoints)
+data/
+runs/
+checkpoints/
+*.pt
+*.pth
+*.dcm
+*.zip
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
