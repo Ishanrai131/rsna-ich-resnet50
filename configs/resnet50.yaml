@@ -19,6 +19,7 @@ data:
   hflip: true
   affine_degrees: 10.0
   affine_translate: 0.05
+  affine_scale: 0.1         # random scale range [1 - s, 1 + s]; 0 disables scaling
   noise_std: 0.0
   num_workers: 8
 
@@ -35,8 +36,11 @@ train:
   warmup_epochs: 1.0
   grad_clip: 1.0
   amp: true                 # mixed precision (CUDA only)
+  amp_dtype: float16        # float16 | bfloat16 (bfloat16 skips GradScaler; Ampere+ GPUs)
+  cudnn_benchmark: false    # enable for faster fixed-size CUDA training (non-deterministic)
   # Optional positive-class weights (any, epidural, intraparenchymal,
   # intraventricular, subarachnoid, subdural) for the BCE loss. null = no weighting.
+  # Note: pos_weight shifts probabilities away from true prevalence and hurts log loss unless calibrated.
   pos_weight: null
   # Metric used to pick the best checkpoint. Lower is better for log losses.
   monitor: log_loss_weighted
@@ -49,4 +53,5 @@ eval:
   batch_size: 128
   bootstrap_reps: 200       # patient-level bootstrap resamples (0 disables confidence intervals)
   tta: false                # average predictions of the image and its horizontal flip
+  enforce_any: false        # enforce prob_any >= max(prob_subtypes) during eval/predict
   any_weight: 2.0           # weight of "any" in the weighted log loss (subtypes have weight 1)

@@ -14,9 +14,22 @@ from .metrics import compute_metrics
 from .utils import count_parameters
 
 
-def make_grad_scaler(use_amp: bool):
-    """GradScaler compatible with PyTorch 2.0-2.6."""
-    if not use_amp:
+_AMP_DTYPES = {
+    "float16": torch.float16,
+    "bfloat16": torch.bfloat16,
+}
+
+
+def resolve_amp_dtype(name: str = "float16") -> torch.dtype:
+    key = str(name or "float16")
+    if key not in _AMP_DTYPES:
+        raise ValueError(f"unsupported amp_dtype {name!r}; expected one of {tuple(_AMP_DTYPES)}")
+    return _AMP_DTYPES[key]
+
+
+def make_grad_scaler(use_amp: bool, amp_dtype: str = "float16"):
+    """GradScaler compatible with PyTorch 2.0-2.x (skipped for bfloat16)."""
+    if not use_amp or str(amp_dtype) == "bfloat16":
         return None
     try:
         return torch.amp.GradScaler("cuda", enabled=True)
@@ -24,8 +37,9 @@ def make_grad_scaler(use_amp: bool):
         return torch.cuda.amp.GradScaler(enabled=True)
 
 
-def _autocast(device: torch.device, enabled: bool):
-    return torch.autocast(device_type=device.type, dtype=torch.float16, enabled=enabled)
+def _autocast(device: torch.device, enabled: bool, amp_dtype: str = "float16"):
+    dtype = resolve_amp_dtype(amp_dtype) if enabled else torch.float16
+    return torch.autocast(device_type=device.type, dtype=dtype, enabled=enabled)
 
 
 def train_one_epoch(
@@ -36,6 +50,7 @@ def train_one_epoch(
     device: torch.device,
     *,
     use_amp: bool = False,
+    amp_dtype: str = "float16",
     scaler: Optional[Any] = None,
     grad_clip: Optional[float] = None,
     max_steps: int = 0,
@@ -54,7 +69,7 @@ def train_one_epoch(
         targets = targets.to(device, non_blocking=True)
         optimizer.zero_grad(set_to_none=True)
 
-        with _autocast(device, use_amp):
+        with _autocast(device, use_amp, amp_dtype):
             logits = model(images)
             loss = criterion(logits, targets)
 
@@ -101,6 +116,7 @@ def predict_loader(
     device: torch.device,
     *,
     use_amp: bool = False,
+    amp_dtype: str = "float16",
     tta: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Return ``(y_true, y_prob)`` arrays of shape ``[N, 6]`` for a DataLoader."""
@@ -109,7 +125,7 @@ def predict_loader(
     all_probs = []
     for images, targets in loader:
         images = images.to(device, non_blocking=True)
-        with _autocast(device, use_amp):
+        with _autocast(device, use_amp, amp_dtype):
             logits = model(images).float()
             if tta:
                 flipped = model(torch.flip(images, dims=[-1])).float()
@@ -130,11 +146,12 @@ def evaluate_loader(
     device: torch.device,
     *,
     use_amp: bool = False,
+    amp_dtype: str = "float16",
     tta: bool = False,
     any_weight: float = 2.0,
 ) -> Dict[str, Any]:
     """Predict a validation loader and compute the metric dict."""
-    y_true, y_prob = predict_loader(model, loader, device, use_amp=use_amp, tta=tta)
+    y_true, y_prob = predict_loader(model, loader, device, use_amp=use_amp, amp_dtype=amp_dtype, tta=tta)
     return compute_metrics(y_true, y_prob, any_weight=any_weight)
 
 

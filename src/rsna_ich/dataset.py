@@ -47,6 +47,7 @@ class ICHSliceDataset(Dataset):
         hflip: bool = True,
         affine_degrees: float = 0.0,
         affine_translate: float = 0.0,
+        affine_scale: float = 0.0,
         noise_std: float = 0.0,
     ) -> None:
         self.df = df.reset_index(drop=True)
@@ -62,6 +63,7 @@ class ICHSliceDataset(Dataset):
         self.hflip = bool(hflip)
         self.affine_degrees = float(affine_degrees)
         self.affine_translate = float(affine_translate)
+        self.affine_scale = float(affine_scale)
         self.noise_std = float(noise_std)
 
         self.has_labels = all(label in self.df.columns for label in LABELS)
@@ -83,24 +85,29 @@ class ICHSliceDataset(Dataset):
     def _augment(self, image: torch.Tensor) -> torch.Tensor:
         if self.hflip and torch.rand(()) < 0.5:
             image = torch.flip(image, dims=[-1])
-        angle = float(torch.empty(()).uniform_(-self.affine_degrees, self.affine_degrees)) if self.affine_degrees > 0 else 0.0
-        max_shift = self.affine_translate * self.image_size
-        if max_shift > 0:
-            tx = float(torch.empty(()).uniform_(-max_shift, max_shift))
-            ty = float(torch.empty(()).uniform_(-max_shift, max_shift))
-        else:
-            tx = ty = 0.0
-        scale = float(torch.empty(()).uniform_(0.9, 1.1))
-        image = TF.affine(
-            image,
-            angle=angle,
-            translate=[tx, ty],
-            scale=scale,
-            shear=[0.0, 0.0],
-            interpolation=InterpolationMode.BILINEAR,
-        )
+        if self.affine_degrees > 0 or self.affine_translate > 0 or self.affine_scale > 0:
+            angle = float(torch.empty(()).uniform_(-self.affine_degrees, self.affine_degrees)) if self.affine_degrees > 0 else 0.0
+            max_shift = self.affine_translate * self.image_size
+            if max_shift > 0:
+                tx = float(torch.empty(()).uniform_(-max_shift, max_shift))
+                ty = float(torch.empty(()).uniform_(-max_shift, max_shift))
+            else:
+                tx = ty = 0.0
+            scale = (
+                float(torch.empty(()).uniform_(1.0 - self.affine_scale, 1.0 + self.affine_scale))
+                if self.affine_scale > 0
+                else 1.0
+            )
+            image = TF.affine(
+                image,
+                angle=angle,
+                translate=[tx, ty],
+                scale=scale,
+                shear=[0.0, 0.0],
+                interpolation=InterpolationMode.BILINEAR,
+            )
         if self.noise_std > 0:
-            image = image + torch.randn_like(image) * self.noise_std
+            image = torch.clamp(image + torch.randn_like(image) * self.noise_std, 0.0, 1.0)
         return image
 
     def __getitem__(self, index: int) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -144,6 +151,7 @@ def make_dataloader(
         hflip=bool(data_cfg.get("hflip", True)),
         affine_degrees=float(data_cfg.get("affine_degrees", 0.0)),
         affine_translate=float(data_cfg.get("affine_translate", 0.0)),
+        affine_scale=float(data_cfg.get("affine_scale", 0.0)),
         noise_std=float(data_cfg.get("noise_std", 0.0)),
     )
     workers = int(num_workers)

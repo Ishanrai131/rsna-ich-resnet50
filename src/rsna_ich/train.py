@@ -50,10 +50,11 @@ def monitor_score(metrics: Dict[str, Any], name: str) -> float:
 
 def lr_factor(epoch_index: int, total_epochs: int, warmup_epochs: float) -> float:
     """Linear warm-up followed by cosine decay, as a multiplier of the base learning rate."""
-    if warmup_epochs > 0 and epoch_index < warmup_epochs:
-        return float(epoch_index + 1) / float(warmup_epochs)
-    span = max(float(total_epochs) - float(warmup_epochs), 1e-9)
-    progress = min(max((float(epoch_index) - float(warmup_epochs)) / span, 0.0), 1.0)
+    warmup = float(warmup_epochs)
+    if warmup > 0 and epoch_index < warmup:
+        return float(epoch_index + 1) / (warmup + 1.0)
+    span = max(float(total_epochs) - warmup, 1e-9)
+    progress = min(max((float(epoch_index) - warmup) / span, 0.0), 1.0)
     return 0.5 * (1.0 + math.cos(math.pi * progress))
 
 
@@ -179,6 +180,11 @@ def run(args) -> None:
     weight_tensor: Optional[torch.Tensor] = None
     if pos_weight is not None:
         weight_tensor = torch.tensor(pos_weight, dtype=torch.float32, device=device)
+        if str(train_cfg["monitor"]).startswith("log_loss"):
+            print(
+                "Warning: train.pos_weight shifts predicted probabilities upward and typically "
+                "worsens log loss unless probabilities are calibrated post-hoc."
+            )
     criterion = nn.BCEWithLogitsLoss(pos_weight=weight_tensor)
 
     optimizer = torch.optim.AdamW(
@@ -190,19 +196,14 @@ def run(args) -> None:
     warmup_epochs = float(train_cfg["warmup_epochs"])
     scheduler = LambdaLR(optimizer, lr_lambda=lambda e: lr_factor(e, total_epochs, warmup_epochs))
 
+    amp_dtype = str(train_cfg.get("amp_dtype", "float16"))
     use_amp = bool(train_cfg["amp"]) and device.type == "cuda"
-    scaler = make_grad_scaler(use_amp)
-
-    start_epoch = 0
-    if args.resume:
-        ckpt = load_checkpoint(Path(args.resume))
-        model.load_state_dict(ckpt["model_state_dict"])
-        if "optimizer_state_dict" in ckpt:
-            optimizer.load_state_dict(ckpt["optimizer_state_dict"])
-        start_epoch = int(ckpt.get("epoch", 0))
-        for _ in range(start_epoch):
-            scheduler.step()
-        print(f"Resumed from {args.resume} (completed epoch {start_epoch})")
+    if use_amp and amp_dtype == "bfloat16" and not torch.cuda.is_bf16_supported():
+        print("Warning: CUDA device does not report bfloat16 support; falling back to float16 AMP.")
+        amp_dtype = "float16"
+    if device.type == "cuda" and bool(train_cfg.get("cudnn_benchmark", False)):
+        torch.backends.cudnn.benchmark = True
+    scaler = make_grad_scaler(use_amp, amp_dtype=amp_dtype)
 
     monitor = train_cfg["monitor"]
     patience = int(train_cfg["patience"])
@@ -210,16 +211,53 @@ def run(args) -> None:
     max_steps = int(train_cfg.get("max_steps") or 0)
     log_every = int(train_cfg.get("log_every") or 0)
 
-    print(f"Device: {device} | ResNet-50, {describe_model(model)} | AMP: {use_amp}")
-    print(f"Train: {len(train_df)} slices / {train_df['patient_id'].nunique()} patients ({len(train_loader)} batches of {batch_size})")
-    print(f"Val:   {len(val_df)} slices / {val_df['patient_id'].nunique()} patients | patient-level split verified (no overlap)")
-    print(f"Epochs: {start_epoch + 1}..{total_epochs} | lr {train_cfg['lr']} | image size {data_cfg['image_size']} | monitor: {monitor}")
-
+    start_epoch = 0
     best_score = float("inf")
     best_epoch: Optional[int] = None
     best_metrics: Optional[Dict[str, Any]] = None
     bad_epochs = 0
     history: List[Dict[str, Any]] = []
+
+    if args.resume:
+        ckpt = load_checkpoint(Path(args.resume))
+        model.load_state_dict(ckpt["model_state_dict"])
+        if "optimizer_state_dict" in ckpt:
+            optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+        start_epoch = int(ckpt.get("epoch", 0))
+        if "scheduler_state_dict" in ckpt:
+            scheduler.load_state_dict(ckpt["scheduler_state_dict"])
+        else:
+            for _ in range(start_epoch):
+                scheduler.step()
+        if scaler is not None and "scaler_state_dict" in ckpt and ckpt["scaler_state_dict"] is not None:
+            scaler.load_state_dict(ckpt["scaler_state_dict"])
+        if ckpt.get("monitor") == monitor:
+            if ckpt.get("best_score") is not None:
+                best_score = float(ckpt["best_score"])
+            if ckpt.get("best_epoch") is not None:
+                best_epoch = int(ckpt["best_epoch"])
+            if ckpt.get("best_metrics") is not None:
+                best_metrics = ckpt["best_metrics"]
+            if ckpt.get("bad_epochs") is not None:
+                bad_epochs = int(ckpt["bad_epochs"])
+        history_path = out_dir / "history.csv"
+        if history_path.is_file():
+            prior = pd.read_csv(history_path)
+            if "epoch" in prior.columns:
+                prior = prior[prior["epoch"] <= start_epoch]
+            history = prior.to_dict(orient="records")
+        print(
+            f"Resumed from {args.resume} (completed epoch {start_epoch}, "
+            f"best epoch {best_epoch}, bad epochs {bad_epochs})"
+        )
+
+    print(
+        f"Device: {device} | ResNet-50, {describe_model(model)} | "
+        f"AMP: {use_amp}" + (f" ({amp_dtype})" if use_amp else "")
+    )
+    print(f"Train: {len(train_df)} slices / {train_df['patient_id'].nunique()} patients ({len(train_loader)} batches of {batch_size})")
+    print(f"Val:   {len(val_df)} slices / {val_df['patient_id'].nunique()} patients | patient-level split verified (no overlap)")
+    print(f"Epochs: {start_epoch + 1}..{total_epochs} | lr {train_cfg['lr']} | image size {data_cfg['image_size']} | monitor: {monitor}")
 
     for epoch in range(start_epoch, total_epochs):
         epoch_started = time.time()
@@ -232,6 +270,7 @@ def run(args) -> None:
             criterion,
             device,
             use_amp=use_amp,
+            amp_dtype=amp_dtype,
             scaler=scaler,
             grad_clip=grad_clip,
             max_steps=max_steps,
@@ -243,6 +282,7 @@ def run(args) -> None:
             val_loader,
             device,
             use_amp=use_amp,
+            amp_dtype=amp_dtype,
             tta=bool(eval_cfg["tta"]),
             any_weight=float(eval_cfg["any_weight"]),
         )
@@ -265,19 +305,24 @@ def run(args) -> None:
         state: Dict[str, Any] = {
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
+            "scheduler_state_dict": scheduler.state_dict(),
+            "scaler_state_dict": scaler.state_dict() if scaler is not None else None,
             "arch": cfg["model"]["arch"],
             "labels": list(LABELS),
             "config": cfg,
             "epoch": epoch + 1,
             "monitor": monitor,
             "monitor_score": score,
+            "best_score": best_score,
+            "best_metrics": best_metrics,
+            "bad_epochs": bad_epochs,
             "val_metrics": val_metrics,
             "best_epoch": best_epoch,
             "seed": seed,
         }
         save_checkpoint(state, out_dir / "last.pt")
         if improved:
-            save_checkpoint({**state, "best_metrics": best_metrics}, out_dir / "best.pt")
+            save_checkpoint(state, out_dir / "best.pt")
 
         marker = " | best" if improved else ""
         print(
@@ -290,10 +335,10 @@ def run(args) -> None:
             print(f"Early stopping: no improvement in {patience} epoch(s). Best epoch: {best_epoch}")
             break
 
-    if best_metrics is None:  # training loop did not run (start_epoch >= total_epochs)
+    if best_metrics is None:  # training loop did not run and checkpoint had no best_metrics
         best_metrics = val_metrics if "val_metrics" in locals() else None
         if best_metrics is None:
-            raise RuntimeError("No epoch was trained; lower --epochs or remove --resume")
+            raise RuntimeError("No epoch was trained; increase --epochs or remove --resume")
 
     save_json(
         out_dir / "val_metrics.json",
