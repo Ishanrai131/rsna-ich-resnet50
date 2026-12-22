@@ -22,8 +22,8 @@ Highlights:
 
 - **Strict patient-level split.** Slices are grouped by the DICOM `PatientID`
   and a patient (and all of their studies) goes to exactly one split. The
-  training and evaluation commands refuse to run if any patient, study, series
-  or slice appears in both sets.
+  training command refuses to run if any patient, study, series or slice
+  appears in both sets.
 - **Stratified by subtype.** Patients are stratified on their rarest
   hemorrhage subtype, so rare classes (e.g. epidural) are present in every
   split.
@@ -35,12 +35,17 @@ Highlights:
 
 ## Status
 
-This repository contains the code and an end-to-end smoke test. It does **not**
-contain the dataset, trained weights, or metrics from the real RSNA data: the
-dataset is not included here and needs a GPU machine with the downloaded
-DICOMs. Run the four commands below to build the manifest, create the
-patient-level split, train and evaluate. The evaluation command writes
-`metrics.json`, `report.md` and `predictions.csv` to the output folder.
+This repository contains the code, unit tests, an end-to-end smoke test and a
+Google Colab notebook ([`notebooks/colab_rsna_ich_resnet50.ipynb`](notebooks/colab_rsna_ich_resnet50.ipynb)).
+It does **not** contain the dataset, trained weights, or metrics from the real
+RSNA data. Run the five commands below on a machine with the DICOMs: build the
+manifest, create the patient-level split, train, evaluate and predict. The
+evaluation command writes `metrics.json`, `report.md` and `predictions.csv`
+to the output folder.
+
+The Colab notebook runs the same five commands on a free Colab GPU. It uses a
+1.2 GB public subset of 33,825 RSNA slices with brain-windowed images, because
+the full dataset (hundreds of GB) does not fit on a free Colab disk.
 
 ## Dataset setup
 
@@ -77,6 +82,31 @@ pip install -e .
 
 The ImageNet-1K V2 weights of ResNet-50 (~100 MB) are downloaded by
 `torchvision` on the first training run. Use `--no-pretrained` for offline runs.
+
+## Run on Google Colab (free GPU)
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Ishanrai131/rsna-ich-resnet50/blob/main/notebooks/colab_rsna_ich_resnet50.ipynb)
+
+Open [`notebooks/colab_rsna_ich_resnet50.ipynb`](notebooks/colab_rsna_ich_resnet50.ipynb) in
+Colab, choose **Runtime → Change runtime type → T4 GPU**, then **Run all**.
+A full run usually takes about 30–60 minutes and about 10 GB of disk. The notebook:
+
+1. clones this repository and installs it;
+2. downloads a public **1.2 GB subset of 33,825 real RSNA slices**
+   (`toufiqmusah/rsna-medcial-imaging-subsets` on Hugging Face) and joins it
+   with the original RSNA patient/study IDs (`ianpan/rsna-intracranial-hemorrhage-16bit-png`,
+   file `slice_labels.csv`);
+3. writes the slices as DICOM + `stage_2_train.csv` in the layout above;
+4. runs the five commands (`manifest`, `split`, `train`, `evaluate`, `predict`)
+   on the T4 GPU and prints the validation log loss and per-subtype ROC-AUC
+   with 95% confidence intervals.
+
+The full dataset (hundreds of GB) does not fit on a free Colab disk, and the
+public subset has only **brain-windowed** 8-bit PNG images. The notebook
+stores them as HU in `[0, 80]` and trains with the brain window on all three
+channels (`--set data.windows=[[40,80],[40,80],[40,80]]`). Use your own full
+DICOMs (for example from Google Drive) and the default three windows for the
+full-quality model; the notebook has a short note on how.
 
 ## Pipeline
 
@@ -220,6 +250,7 @@ src/rsna_ich/
   predict.py                 Inference CLI
   config.py / utils.py       Config merge/validation, seeding, safe I/O
 scripts/smoke_test.py        Synthetic end-to-end test
+notebooks/colab_rsna_ich_resnet50.ipynb   Colab notebook: full pipeline on a free GPU with a public 1.2 GB RSNA subset
 tests/                       Pytest unit tests
 ```
 
@@ -235,6 +266,10 @@ tests/                       Pytest unit tests
   baseline. Longer training, 512 px inputs, test-time augmentation
   (`--tta`), positive-class weighting and multi-slice models can improve
   results.
+- The Colab notebook trains on a public 33,825-slice subset (1.2 GB). That
+  subset has only brain-windowed images, so the notebook uses the brain
+  window on all three channels. The full original DICOMs give the three
+  windows (brain, subdural, bone) and all 25,000+ exams.
 - This is a research/education project, not a medical device. Do not use it
   for clinical decisions.
 
